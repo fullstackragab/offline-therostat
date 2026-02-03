@@ -1,8 +1,8 @@
 # Offline-First Thermostat Control
 
-A React Native (Expo) demonstration of offline-first state management with Redux, featuring optimistic updates, command coalescing, conflict resolution, and performance optimization.
+A technical demo of offline-first state management with Redux.
 
-## Quick Start
+## Run
 
 ```bash
 npm install
@@ -11,86 +11,71 @@ npx expo start
 
 ## Architecture
 
-### Redux State Shape
+### State Shape
 
 ```typescript
 thermostat: {
-  currentSetpoint: number     // Last confirmed server value
-  desiredSetpoint: number     // User's optimistic value
-  clientVersion: number       // Monotonic counter for ordering
-  latestSentVersion: number   // Most recent version sent to server
-  pendingCommands: []         // Queue (usually 0-1 items due to coalescing)
+  currentSetpoint: number     // Server-confirmed value
+  desiredSetpoint: number     // User intent (optimistic)
+  clientVersion: number       // Monotonic counter
+  latestSentVersion: number   // Most recent sent
+  pendingCommands: []         // Queue (0-1 items after coalescing)
   isOffline: boolean
   error: string | null
-  lastConflict: { ... } | null
 }
 ```
 
-### Queue/Coalescing Logic
+### Queue Logic
 
-1. User taps +/- -> immediate UI update (optimistic)
-2. New command replaces any existing pending command (coalescing)
-3. After 300ms debounce, command is sent to server
-4. If offline, command stays queued until reconnect
-5. On reconnect, only the latest intent is sent
+1. User changes setpoint → immediate UI update
+2. New command replaces existing pending command (coalescing)
+3. After 300ms debounce, send to server
+4. If offline, queue until reconnect
+5. On reconnect, send only latest intent
 
 ### Conflict Resolution
 
-**Rule: "Client Intent Wins, Server Version Gates"**
+**Rule: Client Intent Wins, Server Version Gates**
 
-When server confirms a different value than requested:
-1. If user has made newer changes since -> keep user's intent, resend
-2. If no newer changes -> accept server value as authoritative
+When server confirms different value than requested:
+- If user has newer changes → keep intent, will resend
+- If no newer changes → accept server value
 
-This handles another device changing the thermostat while preserving user intent.
+### Out-of-Order Handling
 
-### Out-of-Order Response Handling
+Responses with `clientVersion < latestSentVersion` are discarded.
 
-Each request carries a `clientVersion`. Responses with `clientVersion < latestSentVersion` are discarded as stale.
+## Trade-offs
 
-## Trade-offs & Design Decisions
+- **Optimistic UI**: Immediate feedback vs potential rollback
+- **Coalescing**: Loses history but simplifies state
+- **Client wins**: Could conflict-loop but rule is deterministic
+- **300ms debounce**: Small latency, enables coalescing
 
-- **Optimistic UI with version-based reconciliation**: Immediate feedback vs potential rollback. User experience wins.
+## Performance Demo
 
-- **Command coalescing (only latest intent)**: Loses intermediate history but simplifies state machine and reduces network load.
+Schedule section demonstrates render optimization:
 
-- **Client intent wins resolution**: Could theoretically conflict-loop with another device, but rule is clear and deterministic.
+- **Buggy**: Inline functions cause all 24 rows to re-render
+- **Optimized**: React.memo + useCallback = 1 re-render per toggle
 
-- **300ms debounce before send**: Small latency cost but allows rapid +/- presses to coalesce.
+Toggle between modes and observe render counts.
 
-## Performance Optimization (Task 2)
-
-See `PERFORMANCE.txt` for full details.
-
-**Bug**: Inline functions in FlatList caused all 24 rows to re-render on every toggle.
-
-**Fix**: `React.memo()` + `useCallback()` for stable references.
-
-**Proof**: Toggle between "Buggy" and "Optimized" modes and observe render counts.
-
-## File Structure
+## Files
 
 ```
 store/
-  mockApi.ts          # Simulated backend with latency/failures
-  thermostatSlice.ts  # Main state logic with conflict handling
-  scheduleSlice.ts    # Schedule state for performance demo
-  hooks.ts            # Typed Redux hooks
-  index.ts            # Store configuration
+  mockApi.ts          - Simulated backend
+  thermostatSlice.ts  - State + conflict handling
+  scheduleSlice.ts    - Schedule state
+  hooks.ts            - Typed hooks
+  index.ts            - Store config
 
 components/
-  ThermostatControl.tsx  # Main thermostat UI
-  ScheduleSection.tsx    # Performance demo with 24 rows
+  ThermostatControl.tsx
+  ScheduleSection.tsx
 
 app/
-  _layout.tsx         # Root layout with Redux Provider
-  index.tsx           # Main screen
+  _layout.tsx
+  index.tsx
 ```
-
-## Testing the Features
-
-1. **Optimistic updates**: Tap +/- and see immediate change
-2. **Offline mode**: Toggle offline, make changes, toggle back online
-3. **Conflict**: Press "Force Conflict" then change setpoint
-4. **Retry on failure**: ~20% of requests fail randomly
-5. **Performance**: Toggle Buggy/Optimized and compare render counts

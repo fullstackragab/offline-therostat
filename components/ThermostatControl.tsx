@@ -5,7 +5,6 @@ import {
   TouchableOpacity,
   StyleSheet,
   Switch,
-  ActivityIndicator,
 } from 'react-native';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
 import {
@@ -19,8 +18,11 @@ import {
   dismissConflict,
 } from '../store/thermostatSlice';
 
-// Mock current temperature (simulates sensor reading)
 const MOCK_CURRENT_TEMPERATURE = 70;
+
+// Fixed heights for layout stability
+const STATUS_LINE_HEIGHT = 18;
+const STATUS_AREA_HEIGHT = STATUS_LINE_HEIGHT * 3; // Room for 3 lines
 
 export function ThermostatControl() {
   const dispatch = useAppDispatch();
@@ -38,29 +40,24 @@ export function ThermostatControl() {
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previousOfflineRef = useRef(isOffline);
 
-  // Fetch initial state on mount
   useEffect(() => {
     dispatch(fetchInitialState());
   }, [dispatch]);
 
-  // Flush queue when coming back online
   useEffect(() => {
     if (previousOfflineRef.current && !isOffline) {
-      // Was offline, now online - flush queue
       flushQueue();
     }
     previousOfflineRef.current = isOffline;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOffline]); // Intentionally omit flushQueue - it changes every render
+  }, [isOffline]);
 
-  // Process queue with debounce to allow coalescing
   useEffect(() => {
     if (isOffline) return;
 
     const pendingCommand = pendingCommands.find((c) => c.status === 'pending');
     if (!pendingCommand) return;
 
-    // Debounce to allow coalescing rapid changes
     if (flushTimerRef.current) {
       clearTimeout(flushTimerRef.current);
     }
@@ -106,125 +103,149 @@ export function ThermostatControl() {
   };
 
   const handleRetry = () => {
+    if (!error) return;
     dispatch(clearError());
     flushQueue();
   };
 
   const handleForceConflict = () => {
     dispatch(triggerForceConflict());
-    // Trigger a change to see the conflict
     dispatch(setDesiredSetpoint(desiredSetpoint));
+  };
+
+  const handleDismissConflict = () => {
+    if (!lastConflict || lastConflict.resolved) return;
+    dispatch(dismissConflict());
   };
 
   const hasPending = pendingCommands.length > 0;
   const isSyncing = pendingCommands.some((c) => c.status === 'in-flight');
+  const hasError = !!error;
+  const hasConflict = lastConflict && !lastConflict.resolved;
 
-  if (isLoading) {
-    return (
-      <View style={styles.container}>
-        <ActivityIndicator size="large" color="#007AFF" />
-        <Text style={styles.loadingText}>Loading thermostat...</Text>
-      </View>
-    );
-  }
+  // Derive status text - always render something to maintain height
+  const getSyncStatus = (): string => {
+    if (isLoading) return 'Loading...';
+    if (isSyncing) return 'Syncing...';
+    if (hasPending) return 'Pending';
+    if (currentSetpoint !== desiredSetpoint) return `Server: ${currentSetpoint}°F`;
+    return ''; // Empty but space reserved
+  };
+
+  const getOfflineStatus = (): string => {
+    return isOffline ? 'Offline · commands queued' : '';
+  };
+
+  const getErrorStatus = (): string => {
+    if (hasError) return error;
+    if (hasConflict) {
+      return `Conflict: requested ${lastConflict.requestedTarget}°F, server has ${lastConflict.serverTarget}°F`;
+    }
+    return '';
+  };
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Thermostat Control</Text>
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>Thermostat</Text>
 
-      {/* Current Temperature */}
-      <View style={styles.tempDisplay}>
-        <Text style={styles.tempLabel}>Current Temperature</Text>
-        <Text style={styles.tempValue}>{MOCK_CURRENT_TEMPERATURE}°F</Text>
+      {/* Current Temperature - fixed layout */}
+      <View style={styles.row}>
+        <Text style={styles.label}>Current</Text>
+        <Text style={styles.value}>{MOCK_CURRENT_TEMPERATURE}°F</Text>
       </View>
 
-      {/* Target Setpoint */}
-      <View style={styles.setpointContainer}>
-        <Text style={styles.setpointLabel}>Target Setpoint</Text>
-        <View style={styles.stepperContainer}>
+      {/* Target Setpoint - fixed layout */}
+      <View style={styles.row}>
+        <Text style={styles.label}>Target</Text>
+        <View style={styles.stepperRow}>
           <TouchableOpacity
             style={styles.stepperButton}
             onPress={handleDecrement}
+            activeOpacity={0.6}
           >
             <Text style={styles.stepperText}>−</Text>
           </TouchableOpacity>
-
-          <View style={styles.setpointValueContainer}>
-            <Text style={styles.setpointValue}>{desiredSetpoint}°F</Text>
-            {hasPending && (
-              <Text style={styles.pendingIndicator}>
-                {isSyncing ? '⟳ syncing...' : '• pending'}
-              </Text>
-            )}
-            {currentSetpoint !== desiredSetpoint && !hasPending && (
-              <Text style={styles.confirmedValue}>
-                (server: {currentSetpoint}°F)
-              </Text>
-            )}
-          </View>
-
+          <Text style={styles.setpointValue}>{desiredSetpoint}°F</Text>
           <TouchableOpacity
             style={styles.stepperButton}
             onPress={handleIncrement}
+            activeOpacity={0.6}
           >
             <Text style={styles.stepperText}>+</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* Offline Mode Toggle */}
-      <View style={styles.offlineToggle}>
-        <Text style={styles.offlineLabel}>
-          Offline Mode {isOffline ? '(queuing)' : '(live)'}
-        </Text>
+      {/* Offline Toggle - fixed layout */}
+      <View style={styles.row}>
+        <Text style={styles.label}>Offline mode</Text>
         <Switch
           value={isOffline}
           onValueChange={(value) => {
             dispatch(setOfflineMode(value));
           }}
-          trackColor={{ false: '#ccc', true: '#ff9500' }}
-          thumbColor={isOffline ? '#fff' : '#f4f3f4'}
+          trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+          thumbColor="#fff"
         />
       </View>
 
-      {/* Error Display */}
-      {error && (
-        <View style={styles.errorContainer}>
-          <Text style={styles.errorText}>⚠ {error}</Text>
-          <TouchableOpacity style={styles.retryButton} onPress={handleRetry}>
-            <Text style={styles.retryButtonText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      {/*
+        STATUS AREA - Fixed height container
+        Always rendered, content changes but layout stays stable
+      */}
+      <View style={styles.statusArea}>
+        {/* Line 1: Sync status */}
+        <Text style={styles.statusLine}>{getSyncStatus()}</Text>
 
-      {/* Conflict Display */}
-      {lastConflict && !lastConflict.resolved && (
-        <View style={styles.conflictContainer}>
-          <Text style={styles.conflictText}>
-            ⚡ Conflict detected: requested {lastConflict.requestedTarget}°F,
-            server has {lastConflict.serverTarget}°F
-          </Text>
-          <TouchableOpacity
-            style={styles.dismissButton}
-            onPress={() => dispatch(dismissConflict())}
-          >
-            <Text style={styles.dismissButtonText}>Dismiss</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+        {/* Line 2: Offline status */}
+        <Text style={styles.statusLine}>{getOfflineStatus()}</Text>
 
-      {/* Debug: Force Conflict Button */}
-      <TouchableOpacity
-        style={styles.debugButton}
-        onPress={handleForceConflict}
-      >
-        <Text style={styles.debugButtonText}>Force Conflict (Debug)</Text>
-      </TouchableOpacity>
+        {/* Line 3: Error/Conflict status */}
+        <Text
+          style={[
+            styles.statusLine,
+            hasError && styles.errorText,
+          ]}
+          numberOfLines={1}
+        >
+          {getErrorStatus()}
+        </Text>
+      </View>
 
-      {/* Status Display */}
-      <View style={styles.statusContainer}>
-        <Text style={styles.statusText}>
-          Client Version: {clientVersion} | Pending: {pendingCommands.length}
+      {/*
+        ACTION BUTTONS - Fixed layout, visibility controlled by opacity
+        Buttons always exist in layout, just invisible when not applicable
+      */}
+      <View style={styles.actionRow}>
+        <TouchableOpacity
+          onPress={handleRetry}
+          activeOpacity={0.6}
+          disabled={!hasError}
+          style={[styles.actionButton, { opacity: hasError ? 1 : 0 }]}
+        >
+          <Text style={styles.actionText}>Retry</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleDismissConflict}
+          activeOpacity={0.6}
+          disabled={!hasConflict}
+          style={[styles.actionButton, { opacity: hasConflict ? 1 : 0 }]}
+        >
+          <Text style={styles.actionText}>Dismiss conflict</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Debug section - always visible, fixed layout */}
+      <View style={styles.debugSection}>
+        <TouchableOpacity
+          onPress={handleForceConflict}
+          activeOpacity={0.6}
+        >
+          <Text style={styles.debugText}>Force Conflict</Text>
+        </TouchableOpacity>
+        <Text style={styles.metaText}>
+          v{clientVersion} · {pendingCommands.length} pending
         </Text>
       </View>
     </View>
@@ -232,170 +253,99 @@ export function ThermostatControl() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    padding: 20,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+  section: {
+    marginBottom: 32,
   },
-  title: {
-    fontSize: 20,
-    fontWeight: '600',
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '500',
+    color: '#1a1a1a',
     marginBottom: 20,
-    textAlign: 'center',
   },
-  loadingText: {
-    marginTop: 12,
-    color: '#666',
-  },
-  tempDisplay: {
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 24,
-    padding: 16,
-    backgroundColor: '#f5f5f5',
-    borderRadius: 8,
+    height: 48,
   },
-  tempLabel: {
-    fontSize: 14,
+  label: {
+    fontSize: 15,
     color: '#666',
-    marginBottom: 4,
   },
-  tempValue: {
-    fontSize: 36,
-    fontWeight: '300',
-    color: '#333',
+  value: {
+    fontSize: 15,
+    color: '#1a1a1a',
   },
-  setpointContainer: {
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  setpointLabel: {
-    fontSize: 14,
-    color: '#666',
-    marginBottom: 12,
-  },
-  stepperContainer: {
+  stepperRow: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   stepperButton: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#007AFF',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
     justifyContent: 'center',
     alignItems: 'center',
   },
   stepperText: {
-    fontSize: 28,
-    color: '#fff',
-    fontWeight: '300',
-  },
-  setpointValueContainer: {
-    minWidth: 120,
-    alignItems: 'center',
-    marginHorizontal: 20,
+    fontSize: 20,
+    color: '#333',
   },
   setpointValue: {
-    fontSize: 48,
-    fontWeight: '200',
-    color: '#333',
+    fontSize: 17,
+    fontWeight: '500',
+    color: '#1a1a1a',
+    minWidth: 64,
+    textAlign: 'center',
   },
-  pendingIndicator: {
-    fontSize: 12,
-    color: '#ff9500',
-    marginTop: 4,
+  // Fixed-height status area - always present
+  statusArea: {
+    height: STATUS_AREA_HEIGHT,
+    marginTop: 8,
+    justifyContent: 'flex-start',
   },
-  confirmedValue: {
-    fontSize: 12,
-    color: '#999',
-    marginTop: 4,
-  },
-  offlineToggle: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-  },
-  offlineLabel: {
-    fontSize: 16,
-    color: '#333',
-  },
-  errorContainer: {
-    backgroundColor: '#fee',
-    padding: 12,
-    borderRadius: 8,
-    marginTop: 12,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  statusLine: {
+    height: STATUS_LINE_HEIGHT,
+    fontSize: 13,
+    color: '#888',
+    lineHeight: STATUS_LINE_HEIGHT,
   },
   errorText: {
-    color: '#c00',
-    flex: 1,
+    color: '#a04040',
   },
-  retryButton: {
-    backgroundColor: '#c00',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 4,
-    marginLeft: 12,
+  // Fixed-height action row - buttons always in layout
+  actionRow: {
+    flexDirection: 'row',
+    height: 32,
+    alignItems: 'center',
+    gap: 24,
   },
-  retryButtonText: {
-    color: '#fff',
-    fontWeight: '600',
+  actionButton: {
+    // Always in layout, opacity controls visibility
   },
-  conflictContainer: {
-    backgroundColor: '#fff3cd',
-    padding: 12,
-    borderRadius: 8,
-    marginTop: 12,
+  actionText: {
+    fontSize: 13,
+    color: '#4a4a4a',
+    textDecorationLine: 'underline',
   },
-  conflictText: {
-    color: '#856404',
-    marginBottom: 8,
-  },
-  dismissButton: {
-    alignSelf: 'flex-end',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: '#856404',
-    borderRadius: 4,
-  },
-  dismissButtonText: {
-    color: '#fff',
-    fontSize: 12,
-  },
-  debugButton: {
+  debugSection: {
     marginTop: 16,
-    paddingVertical: 10,
-    backgroundColor: '#f0f0f0',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderStyle: 'dashed',
+    paddingTop: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#e0e0e0',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    height: 32,
   },
-  debugButtonText: {
-    textAlign: 'center',
+  debugText: {
+    fontSize: 13,
     color: '#666',
-    fontSize: 14,
+    textDecorationLine: 'underline',
   },
-  statusContainer: {
-    marginTop: 16,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-  },
-  statusText: {
+  metaText: {
     fontSize: 12,
-    color: '#999',
-    textAlign: 'center',
+    color: '#aaa',
   },
 });

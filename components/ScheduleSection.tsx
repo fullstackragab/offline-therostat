@@ -10,39 +10,24 @@ import {
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
-  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
 import { toggleEntry, ScheduleEntry } from '../store/scheduleSlice';
 
 /**
  * PERFORMANCE BUG DEMONSTRATION
- * ============================================================================
  *
- * PROBLEM: The "buggy" version has these issues:
- * 1. Inline function for onToggle prop - creates new function reference every render
- * 2. No memoization of list items - every item re-renders when any state changes
- * 3. No useCallback for handlers - parent re-renders cause child re-renders
- *
- * WHAT HAPPENS:
- * - When toggling ONE row, ALL 24 rows re-render
- * - Each re-render triggers the animation setup
- * - FlatList optimization is bypassed because item props change every render
- *
- * THE FIX:
- * 1. Memoize ScheduleRow with React.memo()
- * 2. Use useCallback for toggle handler
- * 3. Pass stable function references to children
- *
- * PROOF:
- * - Render counts are tracked via refs and displayed
- * - Toggle showOptimized to compare behavior
- * - With bug: 24 renders per toggle action
- * - With fix: 1 render per toggle action
- * ============================================================================
+ * Buggy: Inline functions + no memoization = all 24 rows re-render
+ * Fixed: React.memo + useCallback = only changed row re-renders
  */
 
-// Global render count storage (avoids Redux state updates causing re-renders)
+// Fixed dimensions for layout stability
+const ROW_HEIGHT = 44;
+const HEADER_HEIGHT = 24;
+const CONTROL_HEIGHT = 48;
+const HINT_HEIGHT = 20;
+
 const renderCountsRef: Record<string, { buggy: number; optimized: number }> = {};
 
 function getRenderCount(id: number, mode: 'buggy' | 'optimized'): number {
@@ -70,9 +55,7 @@ function getTotalRenderCount(mode: 'buggy' | 'optimized'): number {
   return Object.values(renderCountsRef).reduce((sum, counts) => sum + counts[mode], 0);
 }
 
-// ============================================================================
-// BUGGY VERSION - DO NOT USE IN PRODUCTION
-// ============================================================================
+// Buggy version - no memoization
 function ScheduleRowBuggy({
   entry,
   onToggle,
@@ -80,42 +63,37 @@ function ScheduleRowBuggy({
   entry: ScheduleEntry;
   onToggle: (id: number) => void;
 }) {
-  // Track renders using ref (increment on every render)
   const renderCount = useRef(getRenderCount(entry.id, 'buggy'));
   renderCount.current = incrementRenderCount(entry.id, 'buggy');
 
-  // Animation for toggle
-  const scale = useSharedValue(1);
-
+  // Animation: opacity only (no layout changes)
+  const opacity = useSharedValue(1);
   const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
   }));
 
   const handleToggle = () => {
-    scale.value = withSpring(1.1, { damping: 10 }, () => {
-      scale.value = withSpring(1);
+    opacity.value = withTiming(0.5, { duration: 60 }, () => {
+      opacity.value = withTiming(1, { duration: 60 });
     });
     onToggle(entry.id);
   };
 
   return (
-    <Animated.View style={[styles.row, animatedStyle]}>
-      <View style={styles.rowContent}>
-        <Text style={styles.rowLabel}>{entry.label}</Text>
-        <Text style={styles.renderCount}>renders: {renderCount.current}</Text>
-      </View>
+    <Animated.View style={[styles.scheduleRow, animatedStyle]}>
+      <Text style={styles.scheduleLabel}>{entry.label}</Text>
+      <Text style={styles.renderCountText}>{renderCount.current}</Text>
       <Switch
         value={entry.enabled}
         onValueChange={handleToggle}
-        trackColor={{ false: '#ccc', true: '#4cd964' }}
+        trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+        thumbColor="#fff"
       />
     </Animated.View>
   );
 }
 
-// ============================================================================
-// FIXED VERSION - PROPERLY OPTIMIZED
-// ============================================================================
+// Optimized version - with memoization
 const ScheduleRowOptimized = memo(
   function ScheduleRowOptimized({
     entry,
@@ -124,40 +102,35 @@ const ScheduleRowOptimized = memo(
     entry: ScheduleEntry;
     onToggle: (id: number) => void;
   }) {
-    // Track renders using ref
     const renderCount = useRef(getRenderCount(entry.id, 'optimized'));
     renderCount.current = incrementRenderCount(entry.id, 'optimized');
 
-    // Animation for toggle
-    const scale = useSharedValue(1);
-
+    const opacity = useSharedValue(1);
     const animatedStyle = useAnimatedStyle(() => ({
-      transform: [{ scale: scale.value }],
+      opacity: opacity.value,
     }));
 
     const handleToggle = useCallback(() => {
-      scale.value = withSpring(1.1, { damping: 10 }, () => {
-        scale.value = withSpring(1);
+      opacity.value = withTiming(0.5, { duration: 60 }, () => {
+        opacity.value = withTiming(1, { duration: 60 });
       });
       onToggle(entry.id);
-    }, [entry.id, onToggle, scale]);
+    }, [entry.id, onToggle, opacity]);
 
     return (
-      <Animated.View style={[styles.row, animatedStyle]}>
-        <View style={styles.rowContent}>
-          <Text style={styles.rowLabel}>{entry.label}</Text>
-          <Text style={styles.renderCount}>renders: {renderCount.current}</Text>
-        </View>
+      <Animated.View style={[styles.scheduleRow, animatedStyle]}>
+        <Text style={styles.scheduleLabel}>{entry.label}</Text>
+        <Text style={styles.renderCountText}>{renderCount.current}</Text>
         <Switch
           value={entry.enabled}
           onValueChange={handleToggle}
-          trackColor={{ false: '#ccc', true: '#4cd964' }}
+          trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+          thumbColor="#fff"
         />
       </Animated.View>
     );
   },
   (prevProps, nextProps) => {
-    // Custom comparison - only re-render if entry data changes
     return (
       prevProps.entry.id === nextProps.entry.id &&
       prevProps.entry.enabled === nextProps.entry.enabled &&
@@ -166,32 +139,20 @@ const ScheduleRowOptimized = memo(
   }
 );
 
-// ============================================================================
-// MAIN COMPONENT
-// ============================================================================
 export function ScheduleSection() {
   const dispatch = useAppDispatch();
   const entries = useAppSelector((state) => state.schedule.entries);
-
-  // Toggle between buggy and optimized versions
   const [showOptimized, setShowOptimized] = useState(true);
-
-  // Force re-render to update displayed counts
   const [, forceUpdate] = useState(0);
 
-  // BUGGY: This creates a new function on every render
-  // Every child receives a new `onToggle` prop reference
   const handleToggleBuggy = (id: number) => {
     dispatch(toggleEntry(id));
-    // Force update to show new render counts
     setTimeout(() => forceUpdate((n) => n + 1), 50);
   };
 
-  // FIXED: Stable function reference via useCallback
   const handleToggleOptimized = useCallback(
     (id: number) => {
       dispatch(toggleEntry(id));
-      // Force update to show new render counts
       setTimeout(() => forceUpdate((n) => n + 1), 50);
     },
     [dispatch]
@@ -203,10 +164,9 @@ export function ScheduleSection() {
   };
 
   const renderItemBuggy = ({ item }: { item: ScheduleEntry }) => (
-    // BUG: Inline arrow function creates new reference every render
     <ScheduleRowBuggy
       entry={item}
-      onToggle={(id) => handleToggleBuggy(id)} // Inline function - BAD!
+      onToggle={(id) => handleToggleBuggy(id)}
     />
   );
 
@@ -214,7 +174,7 @@ export function ScheduleSection() {
     ({ item }: { item: ScheduleEntry }) => (
       <ScheduleRowOptimized
         entry={item}
-        onToggle={handleToggleOptimized} // Stable reference - GOOD!
+        onToggle={handleToggleOptimized}
       />
     ),
     [handleToggleOptimized]
@@ -225,46 +185,72 @@ export function ScheduleSection() {
     []
   );
 
+  const getItemLayout = useCallback(
+    (_: unknown, index: number) => ({
+      length: ROW_HEIGHT,
+      offset: ROW_HEIGHT * index,
+      index,
+    }),
+    []
+  );
+
   const currentMode = showOptimized ? 'optimized' : 'buggy';
   const totalRenders = getTotalRenderCount(currentMode);
 
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Schedule</Text>
-        <View style={styles.toggleContainer}>
-          <Text style={styles.toggleLabel}>
-            {showOptimized ? 'Optimized' : 'Buggy'}
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>Schedule</Text>
+
+      {/* Control row - fixed height */}
+      <View style={styles.controlRow}>
+        <View style={styles.controlLeft}>
+          <Text style={styles.label}>
+            {showOptimized ? 'Optimized' : 'Buggy'} mode
           </Text>
+          <Text style={styles.metaText}>
+            Renders: {totalRenders}
+          </Text>
+        </View>
+        <View style={styles.controlRight}>
+          <TouchableOpacity
+            onPress={handleResetCounts}
+            activeOpacity={0.6}
+            style={styles.resetButton}
+          >
+            <Text style={styles.actionText}>Reset</Text>
+          </TouchableOpacity>
           <Switch
             value={showOptimized}
             onValueChange={setShowOptimized}
-            trackColor={{ false: '#ff3b30', true: '#4cd964' }}
+            trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+            thumbColor="#fff"
           />
         </View>
       </View>
 
-      <View style={styles.statsContainer}>
-        <Text style={styles.statsText}>
-          Total Renders ({currentMode}): {totalRenders}
+      {/* Hint text - fixed height */}
+      <View style={styles.hintRow}>
+        <Text style={styles.hintText}>
+          {showOptimized
+            ? 'Only toggled row re-renders'
+            : 'All 24 rows re-render on toggle'}
         </Text>
-        <TouchableOpacity style={styles.resetButton} onPress={handleResetCounts}>
-          <Text style={styles.resetButtonText}>Reset Counts</Text>
-        </TouchableOpacity>
       </View>
 
-      <Text style={styles.hint}>
-        {showOptimized
-          ? '✓ Optimized: Only toggled row re-renders'
-          : '⚠ Buggy: ALL 24 rows re-render on each toggle'}
-      </Text>
+      {/* Column headers - fixed height */}
+      <View style={styles.listHeader}>
+        <Text style={styles.columnLabel}>Time</Text>
+        <Text style={styles.columnLabel}>Renders</Text>
+        <View style={styles.switchPlaceholder} />
+      </View>
 
+      {/* List with fixed row heights */}
       <FlatList
         data={entries}
         keyExtractor={keyExtractor}
         renderItem={showOptimized ? renderItemOptimized : renderItemBuggy}
+        getItemLayout={getItemLayout}
         style={styles.list}
-        // These optimizations only work with proper memoization
         removeClippedSubviews={true}
         maxToRenderPerBatch={10}
         windowSize={5}
@@ -274,91 +260,94 @@ export function ScheduleSection() {
 }
 
 const styles = StyleSheet.create({
-  container: {
+  section: {
     flex: 1,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
   },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '500',
+    color: '#1a1a1a',
+    height: 24,
     marginBottom: 12,
   },
-  title: {
-    fontSize: 20,
-    fontWeight: '600',
-  },
-  toggleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  toggleLabel: {
-    marginRight: 8,
-    fontSize: 14,
-    color: '#666',
-  },
-  statsContainer: {
+  controlRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    backgroundColor: '#f5f5f5',
-    borderRadius: 8,
-    marginBottom: 8,
+    height: CONTROL_HEIGHT,
   },
-  statsText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#333',
+  controlLeft: {
+    justifyContent: 'center',
+  },
+  controlRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
+  label: {
+    fontSize: 15,
+    color: '#666',
+  },
+  metaText: {
+    fontSize: 12,
+    color: '#aaa',
+    marginTop: 2,
   },
   resetButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: '#007AFF',
-    borderRadius: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
   },
-  resetButtonText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '600',
+  actionText: {
+    fontSize: 13,
+    color: '#4a4a4a',
+    textDecorationLine: 'underline',
   },
-  hint: {
+  hintRow: {
+    height: HINT_HEIGHT,
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  hintText: {
+    fontSize: 13,
+    color: '#888',
+  },
+  listHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: HEADER_HEIGHT,
+    paddingRight: 8,
+  },
+  columnLabel: {
     fontSize: 12,
-    color: '#666',
-    marginBottom: 12,
-    fontStyle: 'italic',
+    color: '#aaa',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    flex: 1,
+  },
+  switchPlaceholder: {
+    width: 51, // Standard Switch width
   },
   list: {
     flex: 1,
   },
-  row: {
+  // Fixed height row - never changes
+  scheduleRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#eee',
-    backgroundColor: '#fff',
+    height: ROW_HEIGHT,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#e8e8e8',
   },
-  rowContent: {
+  scheduleLabel: {
+    fontSize: 15,
+    color: '#333',
     flex: 1,
   },
-  rowLabel: {
-    fontSize: 16,
-    color: '#333',
-  },
-  renderCount: {
-    fontSize: 11,
-    color: '#999',
-    marginTop: 2,
+  renderCountText: {
+    fontSize: 13,
+    color: '#aaa',
+    width: 40,
+    textAlign: 'right',
+    marginRight: 16,
   },
 });
