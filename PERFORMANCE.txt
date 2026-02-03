@@ -1,0 +1,67 @@
+PERFORMANCE BUG ANALYSIS
+========================
+
+WHAT THE ISSUE WAS:
+-------------------
+The Schedule component's list rows re-rendered unnecessarily because:
+1. Inline arrow functions in renderItem created new function references every render
+2. Parent component passed `onToggle={(id) => handleToggle(id)}` - recreated each render
+3. No React.memo() on list row components, so React couldn't skip unchanged rows
+4. FlatList optimizations (removeClippedSubviews, etc.) were ineffective without stable props
+
+WHY IT CAUSED JANK:
+------------------
+- When toggling ONE row, ALL 24 rows re-rendered
+- Each re-render triggered Reanimated's useAnimatedStyle hook setup
+- The animation sharedValue interactions caused additional work
+- On slower devices, this cascading re-render causes visible frame drops
+- FlatList's internal optimization (comparing props) failed because every prop changed
+
+WHAT I CHANGED:
+---------------
+1. Wrapped ScheduleRow with React.memo() with a custom comparison function
+   - Only re-renders if entry.enabled, entry.id, or onToggle actually changed
+
+2. Used useCallback for the toggle handler in parent
+   - `const handleToggle = useCallback((id) => dispatch(toggleEntry(id)), [dispatch])`
+   - Provides stable function reference across renders
+
+3. Passed stable onToggle reference directly
+   - Changed from: `onToggle={(id) => handleToggle(id)}`  // BAD - new fn each render
+   - Changed to:   `onToggle={handleToggle}`              // GOOD - stable reference
+
+4. Memoized renderItem with useCallback
+   - Ensures FlatList doesn't think items changed when they didn't
+
+PROOF OF IMPROVEMENT:
+--------------------
+Each row displays its render count. Toggle the "Optimized/Buggy" switch to compare:
+
+BEFORE (Buggy mode):
+- Toggle any single row
+- Watch ALL 24 render counts increment
+- Total renders = previous + 24
+
+AFTER (Optimized mode):
+- Toggle any single row
+- Only THAT row's render count increments
+- Total renders = previous + 1
+
+Example test:
+1. Reset counts
+2. Toggle "12:00 PM" row in Buggy mode -> Total: +24 renders
+3. Reset counts
+4. Toggle "12:00 PM" row in Optimized mode -> Total: +1 render
+
+24x improvement in render efficiency for a single user action.
+
+HOW TO TEST:
+-----------
+1. Open the app and scroll to the "Schedule" section
+2. Note the "Total Renders" counter and individual row render counts
+3. Press "Reset Counts" to start fresh
+4. With "Optimized" toggle ON: tap a schedule toggle - observe only 1 render
+5. Toggle to "Buggy" mode
+6. Press "Reset Counts" again
+7. Tap a schedule toggle - observe 24 renders (all rows)
+8. Compare the render counts displayed on each row

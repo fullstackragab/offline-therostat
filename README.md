@@ -1,50 +1,96 @@
-# Welcome to your Expo app 👋
+# Offline-First Thermostat Control
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+A React Native (Expo) demonstration of offline-first state management with Redux, featuring optimistic updates, command coalescing, conflict resolution, and performance optimization.
 
-## Get started
-
-1. Install dependencies
-
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Quick Start
 
 ```bash
-npm run reset-project
+npm install
+npx expo start
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+## Architecture
 
-## Learn more
+### Redux State Shape
 
-To learn more about developing your project with Expo, look at the following resources:
+```typescript
+thermostat: {
+  currentSetpoint: number     // Last confirmed server value
+  desiredSetpoint: number     // User's optimistic value
+  clientVersion: number       // Monotonic counter for ordering
+  latestSentVersion: number   // Most recent version sent to server
+  pendingCommands: []         // Queue (usually 0-1 items due to coalescing)
+  isOffline: boolean
+  error: string | null
+  lastConflict: { ... } | null
+}
+```
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+### Queue/Coalescing Logic
 
-## Join the community
+1. User taps +/- -> immediate UI update (optimistic)
+2. New command replaces any existing pending command (coalescing)
+3. After 300ms debounce, command is sent to server
+4. If offline, command stays queued until reconnect
+5. On reconnect, only the latest intent is sent
 
-Join our community of developers creating universal apps.
+### Conflict Resolution
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+**Rule: "Client Intent Wins, Server Version Gates"**
+
+When server confirms a different value than requested:
+1. If user has made newer changes since -> keep user's intent, resend
+2. If no newer changes -> accept server value as authoritative
+
+This handles another device changing the thermostat while preserving user intent.
+
+### Out-of-Order Response Handling
+
+Each request carries a `clientVersion`. Responses with `clientVersion < latestSentVersion` are discarded as stale.
+
+## Trade-offs & Design Decisions
+
+- **Optimistic UI with version-based reconciliation**: Immediate feedback vs potential rollback. User experience wins.
+
+- **Command coalescing (only latest intent)**: Loses intermediate history but simplifies state machine and reduces network load.
+
+- **Client intent wins resolution**: Could theoretically conflict-loop with another device, but rule is clear and deterministic.
+
+- **300ms debounce before send**: Small latency cost but allows rapid +/- presses to coalesce.
+
+## Performance Optimization (Task 2)
+
+See `PERFORMANCE.txt` for full details.
+
+**Bug**: Inline functions in FlatList caused all 24 rows to re-render on every toggle.
+
+**Fix**: `React.memo()` + `useCallback()` for stable references.
+
+**Proof**: Toggle between "Buggy" and "Optimized" modes and observe render counts.
+
+## File Structure
+
+```
+store/
+  mockApi.ts          # Simulated backend with latency/failures
+  thermostatSlice.ts  # Main state logic with conflict handling
+  scheduleSlice.ts    # Schedule state for performance demo
+  hooks.ts            # Typed Redux hooks
+  index.ts            # Store configuration
+
+components/
+  ThermostatControl.tsx  # Main thermostat UI
+  ScheduleSection.tsx    # Performance demo with 24 rows
+
+app/
+  _layout.tsx         # Root layout with Redux Provider
+  index.tsx           # Main screen
+```
+
+## Testing the Features
+
+1. **Optimistic updates**: Tap +/- and see immediate change
+2. **Offline mode**: Toggle offline, make changes, toggle back online
+3. **Conflict**: Press "Force Conflict" then change setpoint
+4. **Retry on failure**: ~20% of requests fail randomly
+5. **Performance**: Toggle Buggy/Optimized and compare render counts
