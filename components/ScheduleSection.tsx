@@ -18,24 +18,20 @@ import { toggleEntry, ScheduleEntry } from '../store/scheduleSlice';
 /**
  * PERFORMANCE BUG DEMONSTRATION
  *
- * Buggy: Inline functions + no memoization = all 24 rows re-render
- * Fixed: React.memo + useCallback = only changed row re-renders
+ * Buggy mode (intentional): Inline functions cause all 24 rows to re-render
+ * Fixed mode: React.memo + useCallback limits re-renders to changed row only
+ *
+ * Compare "Renders (last)" values after toggling a single row.
  */
 
-// Fixed dimensions for layout stability
-const ROW_HEIGHT = 44;
-const HEADER_HEIGHT = 24;
-const CONTROL_HEIGHT = 48;
-const HINT_HEIGHT = 20;
+// Fixed dimensions - layout never changes
+const ROW_HEIGHT = 40;
+const HEADER_HEIGHT = 28;
+const STATS_HEIGHT = 44;
 
-const renderCountsRef: Record<string, { buggy: number; optimized: number }> = {};
-
-function getRenderCount(id: number, mode: 'buggy' | 'optimized'): number {
-  if (!renderCountsRef[id]) {
-    renderCountsRef[id] = { buggy: 0, optimized: 0 };
-  }
-  return renderCountsRef[id][mode];
-}
+// Render tracking
+const renderCountsRef: Record<number, { buggy: number; optimized: number }> = {};
+let lastInteractionCountRef = { buggy: 0, optimized: 0 };
 
 function incrementRenderCount(id: number, mode: 'buggy' | 'optimized'): number {
   if (!renderCountsRef[id]) {
@@ -45,17 +41,28 @@ function incrementRenderCount(id: number, mode: 'buggy' | 'optimized'): number {
   return renderCountsRef[id][mode];
 }
 
-function resetAllRenderCounts(): void {
+function resetRenderCounts(): void {
   Object.keys(renderCountsRef).forEach((key) => {
-    renderCountsRef[key] = { buggy: 0, optimized: 0 };
+    renderCountsRef[Number(key)] = { buggy: 0, optimized: 0 };
   });
+  lastInteractionCountRef = { buggy: 0, optimized: 0 };
 }
 
 function getTotalRenderCount(mode: 'buggy' | 'optimized'): number {
-  return Object.values(renderCountsRef).reduce((sum, counts) => sum + counts[mode], 0);
+  return Object.values(renderCountsRef).reduce((sum, c) => sum + c[mode], 0);
 }
 
-// Buggy version - no memoization
+function captureLastInteraction(mode: 'buggy' | 'optimized', before: number): void {
+  const after = getTotalRenderCount(mode);
+  lastInteractionCountRef[mode] = after - before;
+}
+
+// Format: "Hour 00", "Hour 01", etc.
+function formatHour(hour: number): string {
+  return `Hour ${hour.toString().padStart(2, '0')}`;
+}
+
+// Buggy version - intentionally unoptimized
 function ScheduleRowBuggy({
   entry,
   onToggle,
@@ -63,127 +70,126 @@ function ScheduleRowBuggy({
   entry: ScheduleEntry;
   onToggle: (id: number) => void;
 }) {
-  const renderCount = useRef(getRenderCount(entry.id, 'buggy'));
+  const renderCount = useRef(0);
   renderCount.current = incrementRenderCount(entry.id, 'buggy');
 
-  // Animation: opacity only (no layout changes)
   const opacity = useSharedValue(1);
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
+  const animatedStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
 
   const handleToggle = () => {
-    opacity.value = withTiming(0.5, { duration: 60 }, () => {
-      opacity.value = withTiming(1, { duration: 60 });
+    opacity.value = withTiming(0.5, { duration: 40 }, () => {
+      opacity.value = withTiming(1, { duration: 40 });
     });
     onToggle(entry.id);
   };
 
   return (
-    <Animated.View style={[styles.scheduleRow, animatedStyle]}>
-      <Text style={styles.scheduleLabel}>{entry.label}</Text>
-      <Text style={styles.renderCountText}>{renderCount.current}</Text>
+    <Animated.View style={[styles.row, animatedStyle]}>
+      <Text style={styles.hourLabel}>{formatHour(entry.hour)}</Text>
+      <Text style={styles.renderCount}>{renderCount.current}</Text>
       <Switch
         value={entry.enabled}
         onValueChange={handleToggle}
-        trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+        trackColor={{ false: '#d1d1d1', true: '#888' }}
         thumbColor="#fff"
+        style={styles.toggle}
       />
     </Animated.View>
   );
 }
 
-// Optimized version - with memoization
-const ScheduleRowOptimized = memo(
-  function ScheduleRowOptimized({
+// Fixed version - properly memoized
+const ScheduleRowFixed = memo(
+  function ScheduleRowFixed({
     entry,
     onToggle,
   }: {
     entry: ScheduleEntry;
     onToggle: (id: number) => void;
   }) {
-    const renderCount = useRef(getRenderCount(entry.id, 'optimized'));
+    const renderCount = useRef(0);
     renderCount.current = incrementRenderCount(entry.id, 'optimized');
 
     const opacity = useSharedValue(1);
-    const animatedStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-    }));
+    const animatedStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
 
     const handleToggle = useCallback(() => {
-      opacity.value = withTiming(0.5, { duration: 60 }, () => {
-        opacity.value = withTiming(1, { duration: 60 });
+      opacity.value = withTiming(0.5, { duration: 40 }, () => {
+        opacity.value = withTiming(1, { duration: 40 });
       });
       onToggle(entry.id);
     }, [entry.id, onToggle, opacity]);
 
     return (
-      <Animated.View style={[styles.scheduleRow, animatedStyle]}>
-        <Text style={styles.scheduleLabel}>{entry.label}</Text>
-        <Text style={styles.renderCountText}>{renderCount.current}</Text>
+      <Animated.View style={[styles.row, animatedStyle]}>
+        <Text style={styles.hourLabel}>{formatHour(entry.hour)}</Text>
+        <Text style={styles.renderCount}>{renderCount.current}</Text>
         <Switch
           value={entry.enabled}
           onValueChange={handleToggle}
-          trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+          trackColor={{ false: '#d1d1d1', true: '#888' }}
           thumbColor="#fff"
+          style={styles.toggle}
         />
       </Animated.View>
     );
   },
-  (prevProps, nextProps) => {
-    return (
-      prevProps.entry.id === nextProps.entry.id &&
-      prevProps.entry.enabled === nextProps.entry.enabled &&
-      prevProps.onToggle === nextProps.onToggle
-    );
-  }
+  (prev, next) =>
+    prev.entry.id === next.entry.id &&
+    prev.entry.enabled === next.entry.enabled &&
+    prev.onToggle === next.onToggle
 );
 
 export function ScheduleSection() {
   const dispatch = useAppDispatch();
   const entries = useAppSelector((state) => state.schedule.entries);
-  const [showOptimized, setShowOptimized] = useState(true);
+  const [isFixed, setIsFixed] = useState(true);
   const [, forceUpdate] = useState(0);
 
+  const mode = isFixed ? 'optimized' : 'buggy';
+
   const handleToggleBuggy = (id: number) => {
+    const before = getTotalRenderCount('buggy');
     dispatch(toggleEntry(id));
-    setTimeout(() => forceUpdate((n) => n + 1), 50);
+    setTimeout(() => {
+      captureLastInteraction('buggy', before);
+      forceUpdate((n) => n + 1);
+    }, 60);
   };
 
-  const handleToggleOptimized = useCallback(
+  const handleToggleFixed = useCallback(
     (id: number) => {
+      const before = getTotalRenderCount('optimized');
       dispatch(toggleEntry(id));
-      setTimeout(() => forceUpdate((n) => n + 1), 50);
+      setTimeout(() => {
+        captureLastInteraction('optimized', before);
+        forceUpdate((n) => n + 1);
+      }, 60);
     },
     [dispatch]
   );
 
-  const handleResetCounts = () => {
-    resetAllRenderCounts();
+  const handleReset = () => {
+    resetRenderCounts();
     forceUpdate((n) => n + 1);
   };
 
-  const renderItemBuggy = ({ item }: { item: ScheduleEntry }) => (
-    <ScheduleRowBuggy
-      entry={item}
-      onToggle={(id) => handleToggleBuggy(id)}
-    />
+  const handleModeChange = (fixed: boolean) => {
+    setIsFixed(fixed);
+  };
+
+  const renderBuggy = ({ item }: { item: ScheduleEntry }) => (
+    <ScheduleRowBuggy entry={item} onToggle={(id) => handleToggleBuggy(id)} />
   );
 
-  const renderItemOptimized = useCallback(
+  const renderFixed = useCallback(
     ({ item }: { item: ScheduleEntry }) => (
-      <ScheduleRowOptimized
-        entry={item}
-        onToggle={handleToggleOptimized}
-      />
+      <ScheduleRowFixed entry={item} onToggle={handleToggleFixed} />
     ),
-    [handleToggleOptimized]
+    [handleToggleFixed]
   );
 
-  const keyExtractor = useCallback(
-    (item: ScheduleEntry) => item.id.toString(),
-    []
-  );
+  const keyExtractor = useCallback((item: ScheduleEntry) => String(item.id), []);
 
   const getItemLayout = useCallback(
     (_: unknown, index: number) => ({
@@ -194,65 +200,56 @@ export function ScheduleSection() {
     []
   );
 
-  const currentMode = showOptimized ? 'optimized' : 'buggy';
-  const totalRenders = getTotalRenderCount(currentMode);
+  const totalRenders = getTotalRenderCount(mode);
+  const lastRenders = lastInteractionCountRef[mode];
 
   return (
     <View style={styles.section}>
       <Text style={styles.sectionTitle}>Schedule</Text>
 
-      {/* Control row - fixed height */}
-      <View style={styles.controlRow}>
-        <View style={styles.controlLeft}>
-          <Text style={styles.label}>
-            {showOptimized ? 'Optimized' : 'Buggy'} mode
+      {/* Stats row - fixed height */}
+      <View style={styles.statsRow}>
+        <View style={styles.statsLeft}>
+          <Text style={styles.modeText}>
+            Performance mode:{' '}
+            <Text style={styles.modeValue}>
+              {isFixed ? 'Fixed' : 'Buggy (intentional)'}
+            </Text>
           </Text>
-          <Text style={styles.metaText}>
-            Renders: {totalRenders}
+          <Text style={styles.countersText}>
+            Total: {totalRenders}  ·  Renders (last): {lastRenders}
           </Text>
         </View>
-        <View style={styles.controlRight}>
-          <TouchableOpacity
-            onPress={handleResetCounts}
-            activeOpacity={0.6}
-            style={styles.resetButton}
-          >
-            <Text style={styles.actionText}>Reset</Text>
+        <View style={styles.statsRight}>
+          <TouchableOpacity onPress={handleReset} style={styles.resetButton}>
+            <Text style={styles.resetText}>Reset</Text>
           </TouchableOpacity>
           <Switch
-            value={showOptimized}
-            onValueChange={setShowOptimized}
-            trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
+            value={isFixed}
+            onValueChange={handleModeChange}
+            trackColor={{ false: '#d1d1d1', true: '#888' }}
             thumbColor="#fff"
+            style={styles.modeSwitch}
           />
         </View>
       </View>
 
-      {/* Hint text - fixed height */}
-      <View style={styles.hintRow}>
-        <Text style={styles.hintText}>
-          {showOptimized
-            ? 'Only toggled row re-renders'
-            : 'All 24 rows re-render on toggle'}
-        </Text>
+      {/* Header row - fixed height */}
+      <View style={styles.headerRow}>
+        <Text style={styles.headerLabel}>Hour</Text>
+        <Text style={styles.headerLabelRight}>Renders</Text>
+        <Text style={styles.headerLabelRight}>Enabled</Text>
       </View>
 
-      {/* Column headers - fixed height */}
-      <View style={styles.listHeader}>
-        <Text style={styles.columnLabel}>Time</Text>
-        <Text style={styles.columnLabel}>Renders</Text>
-        <View style={styles.switchPlaceholder} />
-      </View>
-
-      {/* List with fixed row heights */}
+      {/* List - fixed row heights */}
       <FlatList
         data={entries}
         keyExtractor={keyExtractor}
-        renderItem={showOptimized ? renderItemOptimized : renderItemBuggy}
+        renderItem={isFixed ? renderFixed : renderBuggy}
         getItemLayout={getItemLayout}
         style={styles.list}
-        removeClippedSubviews={true}
-        maxToRenderPerBatch={10}
+        removeClippedSubviews
+        maxToRenderPerBatch={12}
         windowSize={5}
       />
     </View>
@@ -262,92 +259,104 @@ export function ScheduleSection() {
 const styles = StyleSheet.create({
   section: {
     flex: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#e0e0e0',
+    paddingTop: 16,
   },
   sectionTitle: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '500',
-    color: '#1a1a1a',
-    height: 24,
+    color: '#333',
     marginBottom: 12,
   },
-  controlRow: {
+  statsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    height: CONTROL_HEIGHT,
+    height: STATS_HEIGHT,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#e0e0e0',
+    paddingBottom: 8,
   },
-  controlLeft: {
-    justifyContent: 'center',
-  },
-  controlRight: {
+  statsLeft: {},
+  statsRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 8,
   },
-  label: {
-    fontSize: 15,
+  modeText: {
+    fontSize: 13,
     color: '#666',
   },
-  metaText: {
+  modeValue: {
+    color: '#333',
+    fontWeight: '500',
+  },
+  countersText: {
     fontSize: 12,
-    color: '#aaa',
+    color: '#888',
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   resetButton: {
     paddingVertical: 4,
     paddingHorizontal: 8,
+    backgroundColor: '#f5f5f5',
+    borderRadius: 3,
   },
-  actionText: {
-    fontSize: 13,
-    color: '#4a4a4a',
-    textDecorationLine: 'underline',
+  resetText: {
+    fontSize: 11,
+    color: '#666',
   },
-  hintRow: {
-    height: HINT_HEIGHT,
-    justifyContent: 'center',
-    marginBottom: 8,
+  modeSwitch: {
+    transform: [{ scale: 0.8 }],
   },
-  hintText: {
-    fontSize: 13,
-    color: '#888',
-  },
-  listHeader: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     height: HEADER_HEIGHT,
-    paddingRight: 8,
+    paddingTop: 8,
   },
-  columnLabel: {
-    fontSize: 12,
-    color: '#aaa',
+  headerLabel: {
+    fontSize: 11,
+    color: '#999',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     flex: 1,
   },
-  switchPlaceholder: {
-    width: 51, // Standard Switch width
+  headerLabelRight: {
+    fontSize: 11,
+    color: '#999',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    width: 64,
+    textAlign: 'right',
   },
   list: {
     flex: 1,
   },
-  // Fixed height row - never changes
-  scheduleRow: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
     height: ROW_HEIGHT,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#e8e8e8',
+    borderBottomColor: '#f0f0f0',
   },
-  scheduleLabel: {
-    fontSize: 15,
+  hourLabel: {
+    fontSize: 13,
     color: '#333',
     flex: 1,
+    fontVariant: ['tabular-nums'],
   },
-  renderCountText: {
-    fontSize: 13,
-    color: '#aaa',
-    width: 40,
+  renderCount: {
+    fontSize: 12,
+    color: '#888',
+    width: 48,
     textAlign: 'right',
-    marginRight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  toggle: {
+    marginLeft: 12,
+    transform: [{ scale: 0.8 }],
   },
 });

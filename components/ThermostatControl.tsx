@@ -14,15 +14,17 @@ import {
   fetchInitialState,
   markCommandInFlight,
   clearError,
-  triggerForceConflict,
   dismissConflict,
+  triggerForceConflict,
 } from '../store/thermostatSlice';
 
-const MOCK_CURRENT_TEMPERATURE = 70;
+const MOCK_CURRENT_TEMPERATURE = 21;
 
-// Fixed heights for layout stability
-const STATUS_LINE_HEIGHT = 18;
-const STATUS_AREA_HEIGHT = STATUS_LINE_HEIGHT * 3; // Room for 3 lines
+// Fixed dimensions - layout never changes
+const ROW_HEIGHT = 40;
+const STATUS_SECTION_HEIGHT = 96; // 4 status lines × 24px
+const ERROR_SECTION_HEIGHT = 24;
+const ACTIONS_ROW_HEIGHT = 40;
 
 export function ThermostatControl() {
   const dispatch = useAppDispatch();
@@ -35,6 +37,7 @@ export function ThermostatControl() {
     pendingCommands,
     lastConflict,
     clientVersion,
+    latestSentVersion,
   } = useAppSelector((state) => state.thermostat);
 
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -103,9 +106,18 @@ export function ThermostatControl() {
   };
 
   const handleRetry = () => {
-    if (!error) return;
+    // Clear any error state
     dispatch(clearError());
-    flushQueue();
+
+    // If there's a conflict, dismiss it and re-queue the user's intent
+    if (lastConflict && !lastConflict.resolved) {
+      dispatch(dismissConflict());
+      // Re-send the user's desired target
+      dispatch(setDesiredSetpoint(desiredSetpoint));
+    } else {
+      // Just retry the failed command in the queue
+      flushQueue();
+    }
   };
 
   const handleForceConflict = () => {
@@ -113,140 +125,136 @@ export function ThermostatControl() {
     dispatch(setDesiredSetpoint(desiredSetpoint));
   };
 
-  const handleDismissConflict = () => {
-    if (!lastConflict || lastConflict.resolved) return;
-    dispatch(dismissConflict());
+  // Derive sync state
+  const getSyncState = (): string => {
+    if (isLoading) return 'Loading';
+    const hasInFlight = pendingCommands.some((c) => c.status === 'in-flight');
+    const hasFailed = pendingCommands.some((c) => c.status === 'failed');
+    if (hasFailed) return 'Failed';
+    if (hasInFlight) return 'Flushing';
+    if (pendingCommands.length > 0) return 'Pending';
+    return 'Idle';
   };
 
-  const hasPending = pendingCommands.length > 0;
-  const isSyncing = pendingCommands.some((c) => c.status === 'in-flight');
-  const hasError = !!error;
-  const hasConflict = lastConflict && !lastConflict.resolved;
-
-  // Derive status text - always render something to maintain height
-  const getSyncStatus = (): string => {
-    if (isLoading) return 'Loading...';
-    if (isSyncing) return 'Syncing...';
-    if (hasPending) return 'Pending';
-    if (currentSetpoint !== desiredSetpoint) return `Server: ${currentSetpoint}°F`;
-    return ''; // Empty but space reserved
-  };
-
-  const getOfflineStatus = (): string => {
-    return isOffline ? 'Offline · commands queued' : '';
-  };
-
-  const getErrorStatus = (): string => {
-    if (hasError) return error;
-    if (hasConflict) {
-      return `Conflict: requested ${lastConflict.requestedTarget}°F, server has ${lastConflict.serverTarget}°F`;
+  // Derive error message
+  const getErrorMessage = (): string => {
+    if (error) return error;
+    if (lastConflict && !lastConflict.resolved) {
+      return `Requested ${lastConflict.requestedTarget}, server returned ${lastConflict.serverTarget}`;
     }
     return '';
   };
+
+  const hasError = !!error || !!(lastConflict && !lastConflict.resolved);
+  const valuesMatch = currentSetpoint === desiredSetpoint;
 
   return (
     <View style={styles.section}>
       <Text style={styles.sectionTitle}>Thermostat</Text>
 
-      {/* Current Temperature - fixed layout */}
+      {/* Current Temperature (sensor reading) */}
       <View style={styles.row}>
-        <Text style={styles.label}>Current</Text>
-        <Text style={styles.value}>{MOCK_CURRENT_TEMPERATURE}°F</Text>
+        <Text style={styles.label}>Current temperature</Text>
+        <Text style={styles.value}>{MOCK_CURRENT_TEMPERATURE}</Text>
       </View>
 
-      {/* Target Setpoint - fixed layout */}
+      {/* Desired Target (user intent) */}
       <View style={styles.row}>
-        <Text style={styles.label}>Target</Text>
+        <Text style={styles.label}>Desired target</Text>
         <View style={styles.stepperRow}>
           <TouchableOpacity
             style={styles.stepperButton}
             onPress={handleDecrement}
-            activeOpacity={0.6}
+            activeOpacity={0.7}
           >
-            <Text style={styles.stepperText}>−</Text>
+            <Text style={styles.stepperText}>–</Text>
           </TouchableOpacity>
-          <Text style={styles.setpointValue}>{desiredSetpoint}°F</Text>
+          <Text style={styles.setpointValue}>{desiredSetpoint}</Text>
           <TouchableOpacity
             style={styles.stepperButton}
             onPress={handleIncrement}
-            activeOpacity={0.6}
+            activeOpacity={0.7}
           >
             <Text style={styles.stepperText}>+</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* Offline Toggle - fixed layout */}
+      {/* Server Confirmed (authoritative) */}
       <View style={styles.row}>
-        <Text style={styles.label}>Offline mode</Text>
-        <Switch
-          value={isOffline}
-          onValueChange={(value) => {
-            dispatch(setOfflineMode(value));
-          }}
-          trackColor={{ false: '#d1d1d1', true: '#a0a0a0' }}
-          thumbColor="#fff"
-        />
-      </View>
-
-      {/*
-        STATUS AREA - Fixed height container
-        Always rendered, content changes but layout stays stable
-      */}
-      <View style={styles.statusArea}>
-        {/* Line 1: Sync status */}
-        <Text style={styles.statusLine}>{getSyncStatus()}</Text>
-
-        {/* Line 2: Offline status */}
-        <Text style={styles.statusLine}>{getOfflineStatus()}</Text>
-
-        {/* Line 3: Error/Conflict status */}
-        <Text
-          style={[
-            styles.statusLine,
-            hasError && styles.errorText,
-          ]}
-          numberOfLines={1}
-        >
-          {getErrorStatus()}
+        <Text style={styles.label}>Server confirmed</Text>
+        <Text style={[styles.value, !valuesMatch && styles.valueMismatch]}>
+          {currentSetpoint}
+          {!valuesMatch && ' ≠'}
         </Text>
       </View>
 
-      {/*
-        ACTION BUTTONS - Fixed layout, visibility controlled by opacity
-        Buttons always exist in layout, just invisible when not applicable
-      */}
-      <View style={styles.actionRow}>
+      {/* System Status - Fixed height, always visible */}
+      <View style={styles.statusSection}>
+        <Text style={styles.statusSectionLabel}>System Status</Text>
+        <View style={styles.statusRow}>
+          <Text style={styles.statusLabel}>Network</Text>
+          <Text style={styles.statusValue}>{isOffline ? 'Offline' : 'Online'}</Text>
+          <Switch
+            value={isOffline}
+            onValueChange={(value) => {
+              dispatch(setOfflineMode(value));
+            }}
+            trackColor={{ false: '#d1d1d1', true: '#888' }}
+            thumbColor="#fff"
+            style={styles.switch}
+          />
+        </View>
+        <View style={styles.statusRow}>
+          <Text style={styles.statusLabel}>Pending commands</Text>
+          <Text style={styles.statusValue}>{pendingCommands.length}</Text>
+        </View>
+        <View style={styles.statusRow}>
+          <Text style={styles.statusLabel}>Sync state</Text>
+          <Text style={styles.statusValue}>{getSyncState()}</Text>
+        </View>
+        <View style={styles.statusRow}>
+          <Text style={styles.statusLabel}>Client version</Text>
+          <Text style={styles.statusValue}>
+            {clientVersion} (last sent: {latestSentVersion})
+          </Text>
+        </View>
+      </View>
+
+      {/* Error Section - Fixed height, always reserved */}
+      <View style={styles.errorSection}>
+        <Text style={styles.errorLine}>
+          <Text style={hasError ? styles.errorLabel : styles.errorLabelHidden}>
+            Error:{' '}
+          </Text>
+          <Text style={styles.errorMessage}>
+            {getErrorMessage()}
+          </Text>
+        </Text>
+      </View>
+
+      {/* Actions Row - Fixed layout */}
+      <View style={styles.actionsRow}>
+        {/* Primary action */}
         <TouchableOpacity
           onPress={handleRetry}
-          activeOpacity={0.6}
           disabled={!hasError}
-          style={[styles.actionButton, { opacity: hasError ? 1 : 0 }]}
+          activeOpacity={0.7}
+          style={[styles.primaryButton, !hasError && styles.buttonDisabled]}
         >
-          <Text style={styles.actionText}>Retry</Text>
+          <Text style={[styles.primaryButtonText, !hasError && styles.buttonTextDisabled]}>
+            Retry
+          </Text>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          onPress={handleDismissConflict}
-          activeOpacity={0.6}
-          disabled={!hasConflict}
-          style={[styles.actionButton, { opacity: hasConflict ? 1 : 0 }]}
-        >
-          <Text style={styles.actionText}>Dismiss conflict</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Debug section - always visible, fixed layout */}
-      <View style={styles.debugSection}>
+        {/* Debug action - visually de-emphasized */}
         <TouchableOpacity
           onPress={handleForceConflict}
-          activeOpacity={0.6}
+          activeOpacity={0.7}
+          style={styles.debugButton}
         >
-          <Text style={styles.debugText}>Force Conflict</Text>
+          <Text style={styles.debugButtonText}>Force conflict</Text>
         </TouchableOpacity>
-        <Text style={styles.metaText}>
-          v{clientVersion} · {pendingCommands.length} pending
-        </Text>
       </View>
     </View>
   );
@@ -254,98 +262,142 @@ export function ThermostatControl() {
 
 const styles = StyleSheet.create({
   section: {
-    marginBottom: 32,
+    marginBottom: 24,
   },
   sectionTitle: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '500',
-    color: '#1a1a1a',
-    marginBottom: 20,
+    color: '#333',
+    marginBottom: 16,
   },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    height: 48,
+    height: ROW_HEIGHT,
   },
   label: {
-    fontSize: 15,
+    fontSize: 14,
     color: '#666',
   },
   value: {
-    fontSize: 15,
-    color: '#1a1a1a',
+    fontSize: 14,
+    color: '#333',
+    fontVariant: ['tabular-nums'],
+  },
+  valueMismatch: {
+    color: '#996600',
   },
   stepperRow: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   stepperButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
+    width: 32,
+    height: 32,
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: '#f0f0f0',
+    borderRadius: 4,
   },
   stepperText: {
-    fontSize: 20,
+    fontSize: 18,
     color: '#333',
+    lineHeight: 20,
   },
   setpointValue: {
-    fontSize: 17,
+    fontSize: 14,
     fontWeight: '500',
-    color: '#1a1a1a',
-    minWidth: 64,
+    color: '#333',
+    minWidth: 48,
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
-  // Fixed-height status area - always present
-  statusArea: {
-    height: STATUS_AREA_HEIGHT,
-    marginTop: 8,
-    justifyContent: 'flex-start',
-  },
-  statusLine: {
-    height: STATUS_LINE_HEIGHT,
-    fontSize: 13,
-    color: '#888',
-    lineHeight: STATUS_LINE_HEIGHT,
-  },
-  errorText: {
-    color: '#a04040',
-  },
-  // Fixed-height action row - buttons always in layout
-  actionRow: {
-    flexDirection: 'row',
-    height: 32,
-    alignItems: 'center',
-    gap: 24,
-  },
-  actionButton: {
-    // Always in layout, opacity controls visibility
-  },
-  actionText: {
-    fontSize: 13,
-    color: '#4a4a4a',
-    textDecorationLine: 'underline',
-  },
-  debugSection: {
+  // System Status Section - fixed height
+  statusSection: {
+    height: STATUS_SECTION_HEIGHT,
     marginTop: 16,
-    paddingTop: 16,
+    paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#e0e0e0',
+  },
+  statusSectionLabel: {
+    fontSize: 11,
+    color: '#999',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  statusRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    height: 32,
+    height: 20,
   },
-  debugText: {
+  statusLabel: {
     fontSize: 13,
-    color: '#666',
-    textDecorationLine: 'underline',
+    color: '#888',
+    width: 130,
   },
-  metaText: {
+  statusValue: {
+    fontSize: 13,
+    color: '#333',
+    flex: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  switch: {
+    transform: [{ scale: 0.75 }],
+    marginLeft: 4,
+  },
+  // Error Section - fixed height, always reserved
+  // No border - part of same logical block as System Status
+  errorSection: {
+    height: ERROR_SECTION_HEIGHT,
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  errorLine: {
+    fontSize: 13,
+  },
+  errorLabel: {
+    color: '#a04040',
+  },
+  errorLabelHidden: {
+    opacity: 0,
+  },
+  errorMessage: {
+    color: '#666',
+  },
+  // Actions Row - fixed height
+  actionsRow: {
+    flexDirection: 'row',
+    height: ACTIONS_ROW_HEIGHT,
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 8,
+  },
+  primaryButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    backgroundColor: '#f0f0f0',
+    borderRadius: 4,
+  },
+  primaryButtonText: {
+    fontSize: 13,
+    color: '#333',
+    fontWeight: '500',
+  },
+  buttonDisabled: {
+    opacity: 0.4,
+  },
+  buttonTextDisabled: {
+    color: '#999',
+  },
+  debugButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  debugButtonText: {
     fontSize: 12,
-    color: '#aaa',
+    color: '#999',
   },
 });
